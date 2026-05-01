@@ -1,0 +1,29 @@
+# Python
+__pycache__/
+*.py[cod]
+*.so
+*.egg-info/
+
+# Local virtualenvs and dev DBs
+venv/
+.venv/
+db.sqlite3
+db.sqlite3-journal
+
+# Media + static (regenerated in container)
+media/
+staticfiles/
+
+# Editor / OS
+.idea/
+.vscode/
+.DS_Store
+
+# Tests / coverage
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Git
+.git/
+.gitignore
