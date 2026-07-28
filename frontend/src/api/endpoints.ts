@@ -9,12 +9,18 @@ import type {
   DirectThread,
   Forum,
   ForumType,
+  MyBubble,
   Paginated,
   PermissionLevel,
   Post,
+  PostShare,
+  Report,
+  ReportReason,
+  ReportStatus,
   Role,
   Room,
   RoomMessage,
+  ShareStatus,
   User,
 } from './types';
 
@@ -48,9 +54,14 @@ export const users = {
 
 // --- bubbles ---
 export const bubbles = {
-  list: (params?: { search?: string; bubble_type?: string; parent?: number | string }) =>
-    api.get<Paginated<Bubble>>('/bubbles/', { params }).then((r) => r.data),
+  list: (params?: {
+    search?: string;
+    bubble_type?: string;
+    parent?: number | string;
+    is_archived?: boolean;
+  }) => api.get<Paginated<Bubble>>('/bubbles/', { params }).then((r) => r.data),
   roots: () => api.get<Bubble[]>('/bubbles/roots/').then((r) => r.data),
+  mine: () => api.get<MyBubble[]>('/bubbles/my/').then((r) => r.data),
   get: (id: number) => api.get<Bubble>(`/bubbles/${id}/`).then((r) => r.data),
   tree: (id: number) => api.get<BubbleTree>(`/bubbles/${id}/tree/`).then((r) => r.data),
   myLevel: (id: number) =>
@@ -94,8 +105,13 @@ export const forums = {
 };
 
 export const posts = {
-  list: (params?: { forum?: number; search?: string }) =>
-    api.get<Paginated<Post>>('/posts/', { params }).then((r) => r.data),
+  list: (params?: {
+    forum?: number;
+    forum__bubble?: number;
+    forum__forum_type?: ForumType;
+    author?: number;
+    search?: string;
+  }) => api.get<Paginated<Post>>('/posts/', { params }).then((r) => r.data),
   get: (id: number) => api.get<Post>(`/posts/${id}/`).then((r) => r.data),
   create: (data: {
     forum: number;
@@ -113,6 +129,13 @@ export const posts = {
     api.post(`/posts/${id}/poll/vote/`, { option }).then((r) => r.data),
   comments: (id: number) =>
     api.get<Comment[]>(`/posts/${id}/comments/`).then((r) => r.data),
+  /** Moderator takedown. `remove` is reversible; `remove()` above is not. */
+  moderatorRemove: (id: number, reason: string) =>
+    api.post<Post>(`/posts/${id}/remove/`, { reason }).then((r) => r.data),
+  restore: (id: number) => api.post<Post>(`/posts/${id}/restore/`).then((r) => r.data),
+  markRead: (id: number) => api.post(`/posts/${id}/read/`).then((r) => r.data),
+  share: (id: number, bubble: number, message?: string) =>
+    api.post<PostShare>(`/posts/${id}/share/`, { bubble, message }).then((r) => r.data),
 };
 
 export const comments = {
@@ -123,6 +146,32 @@ export const comments = {
   remove: (id: number) => api.delete(`/comments/${id}/`).then((r) => r.data),
   vote: (id: number, value: 1 | -1) =>
     api.post(`/comments/${id}/vote/`, { value }).then((r) => r.data),
+  moderatorRemove: (id: number, reason: string) =>
+    api.post<Comment>(`/comments/${id}/remove/`, { reason }).then((r) => r.data),
+  restore: (id: number) => api.post<Comment>(`/comments/${id}/restore/`).then((r) => r.data),
+};
+
+// --- moderation ---
+export const reports = {
+  /** Scoped server-side to the bubbles you moderate: a member gets an empty list. */
+  list: (params?: { status?: ReportStatus; reason?: ReportReason }) =>
+    api.get<Paginated<Report>>('/reports/', { params }).then((r) => r.data),
+  create: (data: {
+    post?: number;
+    comment?: number;
+    reason: ReportReason;
+    detail?: string;
+  }) => api.post<Report>('/reports/', data).then((r) => r.data),
+  resolve: (id: number, status: ReportStatus) =>
+    api.patch<Report>(`/reports/${id}/`, { status }).then((r) => r.data),
+};
+
+export const postShares = {
+  /** Shares awaiting bubbles you moderate, plus ones you requested yourself. */
+  list: (params?: { status?: ShareStatus; bubble?: number; post?: number }) =>
+    api.get<Paginated<PostShare>>('/post-shares/', { params }).then((r) => r.data),
+  accept: (id: number) => api.post<PostShare>(`/post-shares/${id}/accept/`).then((r) => r.data),
+  reject: (id: number) => api.post<PostShare>(`/post-shares/${id}/reject/`).then((r) => r.data),
 };
 
 // --- chat ---

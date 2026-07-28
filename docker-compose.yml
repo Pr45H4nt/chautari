@@ -8,21 +8,15 @@ services:
     volumes:
       - pgdata:/var/lib/postgresql/data
     ports:
-      - "5433:5432"
+      # Host-side port only: inside the compose network it's always db:5432.
+      # Overridable because a host Postgres (5432) or another project may
+      # already own the port; a collision leaves the container detached from
+      # the network rather than failing loudly.
+      - "${DB_HOST_PORT:-5434}:5432"
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U chautari -d chautari"]
       interval: 5s
       timeout: 5s
-      retries: 10
-
-  redis:
-    image: redis:7-alpine
-    ports:
-      - "6379:6379"
-    healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
-      interval: 5s
-      timeout: 3s
       retries: 10
 
   backend:
@@ -39,17 +33,14 @@ services:
       POSTGRES_PASSWORD: chautari
       POSTGRES_HOST: db
       POSTGRES_PORT: "5432"
-      REDIS_URL: redis://redis:6379/0
       CORS_ALLOW_ALL_ORIGINS: "true"
     volumes:
       - ./backend:/app
       - backend_media:/app/media
     ports:
-      - "8000:8000"
+      - "${BACKEND_HOST_PORT:-8000}:8000"
     depends_on:
       db:
-        condition: service_healthy
-      redis:
         condition: service_healthy
 
   frontend:
@@ -61,7 +52,7 @@ services:
       - ./frontend:/app
       - frontend_node_modules:/app/node_modules
     ports:
-      - "5173:5173"
+      - "${FRONTEND_HOST_PORT:-5173}:5173"
     depends_on:
       - backend
 

@@ -70,7 +70,7 @@ TEMPLATES = [
 
 WSGI_APPLICATION = 'chautari.wsgi.application'
 
-# Database — Postgres if DATABASE_URL-style env vars are set, otherwise SQLite for dev.
+# Database: Postgres if DATABASE_URL-style env vars are set, otherwise SQLite for dev.
 if config('POSTGRES_DB', default=None):
     DATABASES = {
         'default': {
@@ -87,22 +87,6 @@ else:
         'default': {
             'ENGINE': 'django.db.backends.sqlite3',
             'NAME': BASE_DIR / 'db.sqlite3',
-        }
-    }
-
-# Cache — Redis if REDIS_URL set, else local-mem
-REDIS_URL = config('REDIS_URL', default='')
-if REDIS_URL:
-    CACHES = {
-        'default': {
-            'BACKEND': 'django.core.cache.backends.redis.RedisCache',
-            'LOCATION': REDIS_URL,
-        }
-    }
-else:
-    CACHES = {
-        'default': {
-            'BACKEND': 'django.core.cache.backends.locmem.LocMemCache',
         }
     }
 

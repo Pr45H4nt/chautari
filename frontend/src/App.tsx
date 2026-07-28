@@ -16,6 +16,9 @@ import DMsIndex from '@/pages/chat/DMsIndex';
 import DMView from '@/pages/chat/DMView';
 import UserProfile from '@/pages/profile/UserProfile';
 import Settings from '@/pages/profile/Settings';
+import Moderation from '@/pages/moderation/Moderation';
+import Drawer from '@/pages/Drawer';
+import BubbleMembers from '@/pages/bubbles/BubbleMembers';
 
 export default function App() {
   const bootstrap = useAuth((s) => s.bootstrap);
@@ -32,6 +35,8 @@ export default function App() {
             <Route index element={<Home />} />
             <Route path="bubbles" element={<BubblesIndex />} />
             <Route path="bubbles/:id" element={<BubbleDetail />} />
+            <Route path="bubbles/:id/members" element={<BubbleMembers />} />
+            <Route path="drawer" element={<Drawer />} />
             <Route path="forums" element={<ForumsIndex />} />
             <Route path="forums/:id" element={<ForumDetail />} />
             <Route path="posts/:id" element={<PostDetail />} />
@@ -39,6 +44,7 @@ export default function App() {
             <Route path="rooms/:id" element={<RoomView />} />
             <Route path="dms" element={<DMsIndex />} />
             <Route path="dms/:id" element={<DMView />} />
+            <Route path="moderation" element={<Moderation />} />
             <Route path="me" element={<UserProfile />} />
             <Route path="me/settings" element={<Settings />} />
             <Route path="users/:id" element={<UserProfile />} />

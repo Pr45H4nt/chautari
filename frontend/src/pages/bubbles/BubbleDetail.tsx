@@ -1,18 +1,16 @@
 import { useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import clsx from 'clsx';
-import { bubbles, forums } from '@/api';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { bubbles, chat, forums, posts as postsApi } from '@/api';
 import { useAuth } from '@/stores/auth';
-import { Breadcrumbs } from '@/components/Breadcrumbs';
-import BubbleTree from '@/components/BubbleTree';
 import { Modal } from '@/components/Modal';
 import { Spinner } from '@/components/Spinner';
-import { LevelBadge } from '@/components/RoleBadge';
 import { Avatar } from '@/components/Avatar';
-import { EmptyState } from '@/components/EmptyState';
-import { apiErrorMessage, slugify, timeAgo } from '@/lib/format';
-import type { BubbleType, ForumType, PermissionLevel } from '@/api/types';
+import { NoticeCard, PostCard, PollCard } from '@/components/PostBits';
+import { Compose } from '@/components/Compose';
+import { answerFor } from '@/lib/forum';
+import { apiErrorMessage, displayName, roleLabel, slugify } from '@/lib/format';
+import type { BubbleType, ForumType } from '@/api/types';
 
 const childTypeOf: Record<BubbleType, BubbleType> = {
   campus: 'program',
@@ -23,43 +21,93 @@ const childTypeOf: Record<BubbleType, BubbleType> = {
   other: 'other',
 };
 
+/** What to call the bubbles hanging under this one. */
+const childLabel: Record<BubbleType, string> = {
+  campus: 'Programs',
+  program: 'Semesters',
+  semester: 'Sections',
+  section: 'Subjects',
+  subject: 'Groups',
+  other: 'Sub-bubbles',
+};
+
+const MEMBER_PREVIEW = 5;
+// Each column previews its board; "all notices →" and the board pills below
+// are the way to everything else.
+const NOTICE_PREVIEW = 4;
+const DISCUSSION_PREVIEW = 5;
+const POLL_PREVIEW = 2;
+
 export default function BubbleDetail() {
   const { id } = useParams();
   const bubbleId = Number(id);
   const { user } = useAuth();
   const qc = useQueryClient();
-  const [tab, setTab] = useState<'overview' | 'forums' | 'members' | 'requests'>('overview');
   const [createBubbleOpen, setCreateBubbleOpen] = useState(false);
-  const [createForumOpen, setCreateForumOpen] = useState(false);
+  const [compose, setCompose] = useState<ForumType | null>(null);
+  const [newForumOpen, setNewForumOpen] = useState(false);
+  const [joinMessage, setJoinMessage] = useState('');
+  const [joinOpen, setJoinOpen] = useState(false);
 
   const { data: bubble, isLoading } = useQuery({
     queryKey: ['bubble', bubbleId],
     queryFn: () => bubbles.get(bubbleId),
   });
-  const { data: tree } = useQuery({
-    queryKey: ['bubble-tree', bubbleId],
-    queryFn: () => bubbles.tree(bubbleId),
-  });
-  const { data: myLevel } = useQuery({
+  const { data: myLevel, isLoading: levelLoading } = useQuery({
     queryKey: ['bubble-my-level', bubbleId],
     queryFn: () => bubbles.myLevel(bubbleId),
   });
+  const level = myLevel?.level ?? null;
+  const isMember = !!level;
+  // Three states, not two. `level` inherits downward only, so the programme
+  // above your section reports null exactly like a sibling section does - but
+  // one broadcasts its notices to you and the other is closed. Only the server
+  // can tell them apart, and `can_read` is its answer.
+  const canRead = bubble?.can_read ?? false;
+
+  const { data: children } = useQuery({
+    queryKey: ['bubbles', 'children', bubbleId],
+    queryFn: () => bubbles.list({ parent: bubbleId }),
+  });
+
+  // Content follows `can_read`, so a bubble above yours shows its notices here
+  // rather than hiding behind an "ask to join" wall. Gating the queries keeps
+  // a visit to a closed bubble at one clean request instead of a burst of 403s.
   const { data: forumList } = useQuery({
     queryKey: ['forums', { bubble: bubbleId }],
     queryFn: () => forums.list({ bubble: bubbleId }),
+    enabled: canRead,
   });
+  const { data: bubblePosts } = useQuery({
+    queryKey: ['posts', { bubble: bubbleId }],
+    queryFn: () => postsApi.list({ forum__bubble: bubbleId }),
+    enabled: canRead,
+  });
+  // The roster is deliberately stricter than content on the server: a campus
+  // notice is addressed to you, a directory of every student on campus is not.
   const { data: members } = useQuery({
     queryKey: ['bubble-memberships', bubbleId],
     queryFn: () => bubbles.memberships(bubbleId),
+    enabled: isMember,
+  });
+  const { data: roomList } = useQuery({
+    queryKey: ['rooms', { bubble: bubbleId }],
+    queryFn: () => chat.rooms.list({ bubble: bubbleId }),
+    enabled: canRead,
   });
   const { data: joinReqs } = useQuery({
     queryKey: ['join-requests', bubbleId],
-    queryFn: () => bubbles.joinRequests.list({ bubble: bubbleId }),
+    queryFn: () => bubbles.joinRequests.list({ bubble: bubbleId, status: 'pending' }),
+    enabled: isMember,
   });
 
   const requestJoin = useMutation({
-    mutationFn: () => bubbles.joinRequests.create(bubbleId, ''),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['join-requests'] }),
+    mutationFn: () => bubbles.joinRequests.create(bubbleId, joinMessage),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['join-requests'] });
+      setJoinOpen(false);
+      setJoinMessage('');
+    },
   });
   const approve = useMutation({
     mutationFn: (rid: number) => bubbles.joinRequests.approve(rid),
@@ -72,186 +120,464 @@ export default function BubbleDetail() {
     mutationFn: (rid: number) => bubbles.joinRequests.reject(rid),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['join-requests'] }),
   });
+  const refreshPosts = () => qc.invalidateQueries({ queryKey: ['posts'] });
+  const clear = useMutation({
+    mutationFn: (pid: number) => postsApi.markRead(pid),
+    onSuccess: refreshPosts,
+  });
+  const pollVote = useMutation({
+    mutationFn: ({ post, option }: { post: number; option: number }) =>
+      postsApi.pollVote(post, option),
+    onSuccess: refreshPosts,
+  });
 
-  if (isLoading || !bubble) return <div className="flex justify-center p-12"><Spinner /></div>;
+  // Wait for the level too, or a member sees the locked state flash first.
+  if (isLoading || levelLoading || !bubble) {
+    return (
+      <div className="flex justify-center p-12">
+        <Spinner />
+      </div>
+    );
+  }
 
-  const level = myLevel?.level ?? null;
   const isMod = level === 'mod' || level === 'owner' || level === 'root' || user?.role === 'staff';
   const isOwner = level === 'owner' || level === 'root' || user?.role === 'staff';
 
-  return (
-    <div>
-      <Breadcrumbs
-        items={[
-          { to: '/bubbles', label: 'Bubbles' },
-          ...bubble.path.slice(0, -1).map((p) => ({ to: `/bubbles/${p.id}`, label: p.name })),
-          { label: bubble.name },
-        ]}
-      />
+  const all = (bubblePosts?.results ?? []).filter((p) => !p.is_removed);
+  // Split by what a post *is*, not by when it arrived. A notice buried under
+  // three days of chatter is a notice nobody read.
+  const byType = (t: ForumType) => all.filter((p) => p.forum_detail?.forum_type === t);
 
-      <div className="mb-5 flex items-start justify-between gap-4">
-        <div>
-          <div className="mb-1 flex items-center gap-2">
-            <h1 className="text-2xl font-bold text-slate-900">{bubble.name}</h1>
-            <span className="badge bg-slate-100 text-slate-600">{bubble.bubble_type}</span>
-            {level && <LevelBadge level={level} />}
-          </div>
-          {bubble.description && <p className="max-w-2xl text-slate-600">{bubble.description}</p>}
+  const allNotices = byType('notice');
+  // Uncleared first, then pinned: the column reads top-down as what you owe.
+  const notices = [...allNotices]
+    .sort(
+      (a, b) =>
+        Number(a.is_read) - Number(b.is_read) || Number(b.is_pinned) - Number(a.is_pinned),
+    )
+    .slice(0, NOTICE_PREVIEW);
+  const unreadNotices = allNotices.filter((p) => !p.is_read).length;
+  const discussions = byType('discussion').slice(0, DISCUSSION_PREVIEW);
+  const polls = byType('poll')
+    .sort((a, b) => Number(a.my_poll_option !== null) - Number(b.my_poll_option !== null))
+    .slice(0, POLL_PREVIEW);
+
+  // A number on a subject pill is what that subject still wants from you.
+  const owedPerChild = new Map<number, number>();
+  for (const p of all) {
+    const b = p.forum_detail?.bubble;
+    const t = p.forum_detail?.forum_type;
+    if (!b || b === bubbleId) continue;
+    if ((t === 'notice' && !p.is_read) || (t === 'poll' && p.my_poll_option === null)) {
+      owedPerChild.set(b, (owedPerChild.get(b) ?? 0) + 1);
+    }
+  }
+
+  const noticeForum = forumList?.results.find((f) => f.forum_type === 'notice');
+
+  const pending = joinReqs?.results ?? [];
+  const shownMembers = members?.slice(0, MEMBER_PREVIEW);
+
+  return (
+    <div className="page pb-10 pt-6">
+      <div className="flex flex-wrap items-baseline gap-3.5 px-1 pb-5">
+        <h1 className="display text-[30px]">{bubble.name}</h1>
+        <div className="text-[13px] text-chalk-faint">
+          {bubble.path.length > 1 &&
+            bubble.path
+              .slice(0, -1)
+              .map((p) => p.name)
+              .join(' · ') + ' · '}
+          {bubble.members_count} {bubble.members_count === 1 ? 'person' : 'people'}
+          {level && level !== 'member' && <span className="text-amber"> · you moderate this bubble</span>}
         </div>
-        <div className="flex gap-2">
+
+        <div className="ml-auto flex flex-none flex-wrap gap-2.5">
+          {isMod && (
+            <button className="btn-primary btn-sm" onClick={() => setCompose('notice')}>
+              Post a notice
+            </button>
+          )}
+          {canRead && (
+            <button className="btn-ghost btn-sm" onClick={() => setCompose('discussion')}>
+              Write a post
+            </button>
+          )}
+          {isMod && (
+            <button className="btn-ghost btn-sm" onClick={() => setNewForumOpen(true)}>
+              + New forum
+            </button>
+          )}
           {isOwner && (
-            <button className="btn-secondary" onClick={() => setCreateBubbleOpen(true)}>
+            <button className="btn-ghost btn-sm" onClick={() => setCreateBubbleOpen(true)}>
               + Sub-bubble
             </button>
           )}
-          {!level && (
+          {!level && canRead && (
+            <button className="btn-ghost btn-sm" onClick={() => setJoinOpen(true)}>
+              Ask to join
+            </button>
+          )}
+        </div>
+      </div>
+
+      {bubble.description && (
+        <p className="max-w-2xl px-1 pb-5 text-sm leading-relaxed text-chalk-quiet">
+          {bubble.description}
+        </p>
+      )}
+
+      {/* A bubble you can read but aren't in. Say which, and why. */}
+      {canRead && !isMember && (
+        <div className="mb-5 max-w-3xl rounded-[3px] border border-board-500 bg-board-800 px-4 py-3.5 text-[12.5px] leading-relaxed text-chalk-quiet">
+          <b className="text-amber">This board is above yours.</b> Anything pinned here reaches you
+          and everyone on the boards beneath it, and you can write a post. Notices and polls stay
+          with the people who keep it, and its member list isn't yours to see.
+        </div>
+      )}
+
+      {!canRead ? (
+        /* A closed door, not an empty room. That the bubble exists is how you
+           find one to ask to join; nothing on it is readable, and the server
+           enforces that too. */
+        <div className="max-w-[560px] py-10">
+          <div className="font-serif text-[26px] leading-tight text-chalk-bright">
+            You're not in {bubble.name}
+          </div>
+          <p className="mt-3 text-sm leading-relaxed text-chalk-quiet">
+            Its notices, posts and members are for the people in this bubble. Ask to join and its
+            moderators will see your request.
+          </p>
+          <div className="mt-5 flex gap-2.5">
+            <button className="btn-primary" onClick={() => setJoinOpen(true)}>
+              Ask to join
+            </button>
+            {bubble.path.length > 1 && (
+              <Link
+                to={`/bubbles/${bubble.path[bubble.path.length - 2].id}`}
+                className="btn-ghost"
+              >
+                Back up a level
+              </Link>
+            )}
+          </div>
+          {requestJoin.isSuccess && (
+            <div className="mt-4 text-[13px] text-amber">
+              Sent. You're waiting at the edge of this bubble now.
+            </div>
+          )}
+
+          {children?.results.length ? (
+            <>
+              <div className="eyebrow mt-10">{childLabel[bubble.bubble_type]} under it</div>
+              <div className="mt-3 flex flex-wrap gap-2">
+                {children.results.map((c) => (
+                  <Link key={c.id} to={`/bubbles/${c.id}`} className="pill">
+                    {c.name}
+                    <span className="text-chalk-faint">{c.members_count}</span>
+                  </Link>
+                ))}
+              </div>
+            </>
+          ) : null}
+        </div>
+      ) : (
+        <>
+          {isMod && pending.length > 0 && (
+            <div className="mb-5 max-w-3xl">
+              <div className="text-[11px] font-bold uppercase tracking-eyebrow text-moss">
+                Waiting at the edge · {pending.length}
+              </div>
+              <div className="mt-3 flex flex-col gap-0.5">
+                {pending.map((r) => (
+                  <div
+                    key={r.id}
+                    className="flex items-center gap-3.5 rounded-lg px-3.5 py-3 transition-colors hover:bg-board-800"
+                  >
+                    <Avatar
+                      name={displayName(r.user_detail)}
+                      src={r.user_detail.avatar}
+                      size="md"
+                      quiet
+                    />
+                    <div className="min-w-0 flex-1">
+                      <Link
+                        to={`/users/${r.user_detail.id}`}
+                        className="text-[15px] text-chalk hover:text-amber"
+                      >
+                        {displayName(r.user_detail)}
+                      </Link>
+                      {r.message && (
+                        <div className="mt-0.5 truncate text-[12.5px] text-chalk-quiet">
+                          “{r.message}”
+                        </div>
+                      )}
+                    </div>
+                    <div className="flex flex-none gap-2">
+                      <button
+                        className="btn-primary btn-sm"
+                        disabled={approve.isPending}
+                        onClick={() => approve.mutate(r.id)}
+                      >
+                        Let in
+                      </button>
+                      <button
+                        className="btn-ghost btn-sm"
+                        disabled={reject.isPending}
+                        onClick={() => reject.mutate(r.id)}
+                      >
+                        Not now
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <div className="grid items-start gap-4 lg:grid-cols-3">
+            {/* ---------- notices ---------- */}
+            <div className="flex flex-col gap-3">
+              <div className="eyebrow-amber pl-1">
+                Notices{unreadNotices > 0 && ` · ${unreadNotices} unread`}
+              </div>
+              {notices.map((p) => (
+                <NoticeCard
+                  key={p.id}
+                  post={p}
+                  showBoard={false}
+                  onClear={() => clear.mutate(p.id)}
+                />
+              ))}
+              {notices.length === 0 && (
+                <div className="hint-box px-4 py-5 text-center text-[12.5px]">
+                  Nothing pinned up here.
+                </div>
+              )}
+              {noticeForum && allNotices.length > NOTICE_PREVIEW && (
+                <Link
+                  to={`/forums/${noticeForum.id}`}
+                  className="pl-1 text-[13px] text-amber transition-colors hover:text-amber-light"
+                >
+                  all {allNotices.length} notices →
+                </Link>
+              )}
+            </div>
+
+            {/* ---------- slips ---------- */}
+            <div className="flex flex-col gap-3">
+              <div className="eyebrow-quiet pl-1">Discussions</div>
+              {discussions.map((p) => (
+                <PostCard key={p.id} post={p} showBoard={false} answer={answerFor(p)} />
+              ))}
+              {canRead && (
+                <button
+                  onClick={() => setCompose('discussion')}
+                  className="hint-box px-[18px] py-4 text-left text-[13.5px]"
+                >
+                  Write a post…
+                </button>
+              )}
+            </div>
+
+            {/* ---------- everything else that wants you ---------- */}
+            <div className="flex flex-col gap-3">
+              {polls.length > 0 && (
+                <>
+                  <div className="eyebrow-quiet pl-1">Asking you</div>
+                  {polls.map((p) => (
+                    <PollCard
+                      key={p.id}
+                      post={p}
+                      onVote={(o) => pollVote.mutate({ post: p.id, option: o })}
+                    />
+                  ))}
+                </>
+              )}
+
+              {children?.results.length ? (
+                <>
+                  <div className="eyebrow pl-1 pt-2">
+                    {childLabel[bubble.bubble_type]} in this bubble
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {children.results.map((c) => (
+                      <Link key={c.id} to={`/bubbles/${c.id}`} className="pill">
+                        {c.name}
+                        {(owedPerChild.get(c.id) ?? 0) > 0 && (
+                          <span className="text-amber">{owedPerChild.get(c.id)}</span>
+                        )}
+                      </Link>
+                    ))}
+                  </div>
+                </>
+              ) : null}
+
+              {roomList?.results.length ? (
+                <>
+                  <div className="eyebrow pl-1 pt-2">Talk</div>
+                  {roomList.results.slice(0, 2).map((r) => (
+                    <Link key={r.id} to={`/rooms/${r.id}`} className="card card-hover block px-[18px] py-4">
+                      <div className="text-[12.5px] text-chalk-faint">
+                        {r.name}
+                        {r.is_private && ' · private room'}
+                      </div>
+                      {r.last_message ? (
+                        <div className="mt-2.5 line-clamp-2 text-sm leading-relaxed text-chalk-muted">
+                          <b className="text-chalk">{r.last_message.sender_name}</b>{' '}
+                          {r.last_message.body}
+                        </div>
+                      ) : (
+                        <div className="mt-2.5 text-[13px] text-chalk-faint">
+                          {r.members_count} member{r.members_count === 1 ? '' : 's'} · say
+                          something…
+                        </div>
+                      )}
+                    </Link>
+                  ))}
+                </>
+              ) : null}
+
+              {isMember && (
+                <>
+                  <div className="eyebrow pl-1 pt-2">Who sits here · {members?.length ?? 0}</div>
+                  <div className="flex flex-col gap-[11px]">
+                    {shownMembers?.map((m) => (
+                      <Link
+                        key={m.id}
+                        to={`/users/${m.user_detail.id}`}
+                        className="flex items-center gap-2.5"
+                      >
+                        <Avatar
+                          name={displayName(m.user_detail)}
+                          src={m.user_detail.avatar}
+                          size="xs"
+                          self={m.user_detail.id === user?.id}
+                          quiet={m.level === 'member'}
+                        />
+                        <span className="truncate text-[13.5px] text-chalk">
+                          {displayName(m.user_detail)}
+                        </span>
+                        {m.user_detail.id === user?.id ? (
+                          <span className="ml-auto flex-none text-xs text-chalk-quiet">you</span>
+                        ) : m.user_detail.role !== 'student' ? (
+                          <span className="ml-auto flex-none text-xs text-amber">
+                            {roleLabel(m.user_detail.role)}
+                          </span>
+                        ) : (
+                          m.level !== 'member' && (
+                            <span className="ml-auto flex-none text-xs text-chalk-quiet">
+                              {m.level}
+                            </span>
+                          )
+                        )}
+                      </Link>
+                    ))}
+                    {!members?.length && (
+                      <div className="text-xs text-chalk-faint">Nobody here yet.</div>
+                    )}
+                    {members && members.length > MEMBER_PREVIEW && (
+                      <Link
+                        to={`/bubbles/${bubbleId}/members`}
+                        className="text-[13px] text-amber transition-colors hover:text-amber-light"
+                      >
+                        everyone →
+                      </Link>
+                    )}
+                  </div>
+                </>
+              )}
+            </div>
+          </div>
+
+          {/* Forums, under their own name. The columns above preview each one;
+              this is how you open one and see all of it. A forum comes into
+              existence when a moderator posts the first thing of that kind. */}
+          {forumList?.results.length ? (
+            <div className="mt-9">
+              <div className="flex flex-wrap items-baseline gap-3">
+                <span className="eyebrow">Forums in this bubble</span>
+                <span className="text-[11.5px] text-chalk-faint">
+                  a forum holds one kind of post: notices, discussions or polls
+                </span>
+              </div>
+              <div className="mt-3 flex flex-wrap gap-2">
+                {(forumList?.results ?? []).map((f) => (
+                  <Link key={f.id} to={`/forums/${f.id}`} className="pill">
+                    <span
+                      className={
+                        f.forum_type === 'notice'
+                          ? 'text-amber'
+                          : f.forum_type === 'poll'
+                            ? 'text-amber-soft'
+                            : 'text-chalk-faint'
+                      }
+                    >
+                      {f.forum_type}
+                    </span>
+                    {f.title}
+                    <span className="text-chalk-faint">{f.posts_count}</span>
+                  </Link>
+                ))}
+                {!forumList?.results.length && (
+                  <span className="text-[13px] text-chalk-faint">
+                    No forums yet. One opens the first time somebody posts.
+                  </span>
+                )}
+              </div>
+            </div>
+          ) : null}
+        </>
+      )}
+
+      <NewForum
+        open={newForumOpen}
+        onClose={() => setNewForumOpen(false)}
+        bubbleId={bubbleId}
+        bubbleName={bubble.name}
+      />
+
+      {compose && (
+        <Compose
+          bubbleId={bubbleId}
+          bubbleName={bubble.name}
+          reach={bubble.members_count}
+          forums={forumList?.results ?? []}
+          initial={compose}
+          canOpenForum={isMod}
+          onClose={() => setCompose(null)}
+        />
+      )}
+
+      <Modal
+        open={joinOpen}
+        onClose={() => setJoinOpen(false)}
+        title={`Ask to join ${bubble.name}`}
+        footer={
+          <>
+            <button className="btn-ghost" onClick={() => setJoinOpen(false)}>
+              Cancel
+            </button>
             <button
               className="btn-primary"
               disabled={requestJoin.isPending}
               onClick={() => requestJoin.mutate()}
             >
-              {requestJoin.isSuccess ? 'Requested' : 'Request to join'}
+              {requestJoin.isPending ? <Spinner className="h-4 w-4" /> : 'Ask to join'}
             </button>
-          )}
-        </div>
-      </div>
-
-      <div className="mb-4 flex flex-wrap gap-1 border-b border-slate-200">
-        {(['overview', 'forums', 'members', 'requests'] as const).map((t) => (
-          <button
-            key={t}
-            onClick={() => setTab(t)}
-            className={clsx(
-              'border-b-2 px-3 py-2 text-sm font-medium capitalize',
-              tab === t
-                ? 'border-brand-600 text-brand-700'
-                : 'border-transparent text-slate-500 hover:text-slate-700',
-            )}
-          >
-            {t}
-          </button>
-        ))}
-      </div>
-
-      {tab === 'overview' && (
-        <div className="grid gap-4 lg:grid-cols-2">
-          <div>
-            <h2 className="mb-2 text-sm font-semibold uppercase text-slate-500">Hierarchy</h2>
-            {tree ? <BubbleTree tree={tree} /> : <Spinner />}
-          </div>
-          <div>
-            <h2 className="mb-2 text-sm font-semibold uppercase text-slate-500">Latest forums</h2>
-            {forumList?.results.length ? (
-              <div className="space-y-2">
-                {forumList.results.slice(0, 5).map((f) => (
-                  <Link key={f.id} to={`/forums/${f.id}`} className="card block p-3 hover:border-brand-300">
-                    <div className="flex items-center justify-between">
-                      <div className="font-medium text-slate-800">{f.title}</div>
-                      <span className="badge bg-slate-100 text-slate-600">{f.forum_type}</span>
-                    </div>
-                    <div className="text-xs text-slate-500">{f.posts_count} posts · {timeAgo(f.created_at)}</div>
-                  </Link>
-                ))}
-              </div>
-            ) : (
-              <EmptyState title="No forums in this bubble." />
-            )}
-          </div>
-        </div>
-      )}
-
-      {tab === 'forums' && (
-        <div>
-          <div className="mb-3 flex justify-end">
-            <button className="btn-primary" onClick={() => setCreateForumOpen(true)}>
-              + New forum
-            </button>
-          </div>
-          {forumList?.results.length ? (
-            <div className="space-y-2">
-              {forumList.results.map((f) => (
-                <Link key={f.id} to={`/forums/${f.id}`} className="card block p-4 hover:border-brand-300">
-                  <div className="flex items-center justify-between">
-                    <div className="font-semibold text-slate-800">{f.title}</div>
-                    <span className="badge bg-slate-100 text-slate-600">{f.forum_type}</span>
-                  </div>
-                  {f.description && <div className="mt-1 line-clamp-2 text-sm text-slate-500">{f.description}</div>}
-                  <div className="mt-2 text-xs text-slate-400">
-                    {f.posts_count} posts · created {timeAgo(f.created_at)}
-                  </div>
-                </Link>
-              ))}
-            </div>
-          ) : (
-            <EmptyState title="No forums yet." />
-          )}
-        </div>
-      )}
-
-      {tab === 'members' && (
-        <div>
-          {members?.length ? (
-            <div className="card divide-y divide-slate-200">
-              {members.map((m) => (
-                <div key={m.id} className="flex items-center gap-3 p-3">
-                  <Avatar name={m.user_detail.username} src={m.user_detail.avatar} />
-                  <div className="flex-1">
-                    <Link to={`/users/${m.user_detail.id}`} className="font-medium text-slate-800 hover:underline">
-                      {m.user_detail.username}
-                    </Link>
-                    <div className="text-xs text-slate-500">
-                      {m.user_detail.first_name} {m.user_detail.last_name}
-                    </div>
-                  </div>
-                  <LevelBadge level={m.level as PermissionLevel} />
-                </div>
-              ))}
-            </div>
-          ) : (
-            <EmptyState title="No members yet." />
-          )}
-        </div>
-      )}
-
-      {tab === 'requests' && (
-        <div>
-          {joinReqs?.results.length ? (
-            <div className="card divide-y divide-slate-200">
-              {joinReqs.results.map((r) => (
-                <div key={r.id} className="flex items-center gap-3 p-3">
-                  <Avatar name={r.user_detail.username} src={r.user_detail.avatar} />
-                  <div className="flex-1">
-                    <div className="font-medium text-slate-800">{r.user_detail.username}</div>
-                    <div className="text-xs text-slate-500">{r.message || '—'}</div>
-                  </div>
-                  <span
-                    className={clsx(
-                      'badge',
-                      r.status === 'pending' && 'bg-amber-100 text-amber-800',
-                      r.status === 'approved' && 'bg-emerald-100 text-emerald-800',
-                      r.status === 'rejected' && 'bg-rose-100 text-rose-800',
-                    )}
-                  >
-                    {r.status}
-                  </span>
-                  {isMod && r.status === 'pending' && (
-                    <div className="flex gap-1">
-                      <button className="btn-secondary" onClick={() => approve.mutate(r.id)}>
-                        Approve
-                      </button>
-                      <button className="btn-ghost" onClick={() => reject.mutate(r.id)}>
-                        Reject
-                      </button>
-                    </div>
-                  )}
-                </div>
-              ))}
-            </div>
-          ) : (
-            <EmptyState title="No join requests." />
-          )}
-        </div>
-      )}
+          </>
+        }
+      >
+        <label className="label">Message to the moderators</label>
+        <textarea
+          className="textarea"
+          rows={3}
+          autoFocus
+          placeholder="e.g. Transferred from Section B this week."
+          value={joinMessage}
+          onChange={(e) => setJoinMessage(e.target.value)}
+        />
+      </Modal>
 
       <CreateSubBubble
         open={createBubbleOpen}
@@ -259,23 +585,32 @@ export default function BubbleDetail() {
         parentId={bubbleId}
         defaultType={childTypeOf[bubble.bubble_type]}
       />
-      <CreateForum
-        open={createForumOpen}
-        onClose={() => setCreateForumOpen(false)}
-        bubbleId={bubbleId}
-      />
     </div>
   );
 }
-
-function CreateSubBubble({ open, onClose, parentId, defaultType }: { open: boolean; onClose: () => void; parentId: number; defaultType: BubbleType }) {
+function CreateSubBubble({
+  open,
+  onClose,
+  parentId,
+  defaultType,
+}: {
+  open: boolean;
+  onClose: () => void;
+  parentId: number;
+  defaultType: BubbleType;
+}) {
   const qc = useQueryClient();
-  const [form, setForm] = useState({ name: '', slug: '', bubble_type: defaultType, description: '' });
+  const [form, setForm] = useState({
+    name: '',
+    slug: '',
+    bubble_type: defaultType,
+    description: '',
+  });
   const [error, setError] = useState<string | null>(null);
   const create = useMutation({
     mutationFn: () => bubbles.create({ ...form, parent: parentId }),
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ['bubble-tree'] });
+      qc.invalidateQueries({ queryKey: ['bubbles'] });
       qc.invalidateQueries({ queryKey: ['bubble', parentId] });
       onClose();
       setForm({ name: '', slug: '', bubble_type: defaultType, description: '' });
@@ -286,32 +621,54 @@ function CreateSubBubble({ open, onClose, parentId, defaultType }: { open: boole
     <Modal
       open={open}
       onClose={onClose}
-      title="Create sub-bubble"
+      title="Create a sub-bubble"
       footer={
         <>
-          <button className="btn-secondary" onClick={onClose}>Cancel</button>
+          <button className="btn-ghost" onClick={onClose}>
+            Cancel
+          </button>
           <button className="btn-primary" disabled={create.isPending} onClick={() => create.mutate()}>
             {create.isPending ? <Spinner className="h-4 w-4" /> : 'Create'}
           </button>
         </>
       }
     >
-      {error && <div className="mb-3 rounded bg-rose-50 p-2 text-rose-700">{error}</div>}
+      {error && (
+        <div className="mb-3 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-rose-300">
+          {error}
+        </div>
+      )}
       <div className="space-y-3">
         <div>
           <label className="label">Name</label>
-          <input className="input" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value, slug: slugify(e.target.value) })} />
+          <input
+            className="input"
+            value={form.name}
+            onChange={(e) => setForm({ ...form, name: e.target.value, slug: slugify(e.target.value) })}
+          />
         </div>
         <div>
           <label className="label">Slug</label>
-          <input className="input" value={form.slug} onChange={(e) => setForm({ ...form, slug: e.target.value })} />
+          <input
+            className="input"
+            value={form.slug}
+            onChange={(e) => setForm({ ...form, slug: e.target.value })}
+          />
         </div>
         <div>
           <label className="label">Type</label>
-          <select className="input" value={form.bubble_type} onChange={(e) => setForm({ ...form, bubble_type: e.target.value as BubbleType })}>
-            {(['campus', 'program', 'semester', 'section', 'subject', 'other'] as BubbleType[]).map((t) => (
-              <option key={t} value={t}>{t}</option>
-            ))}
+          <select
+            className="input"
+            value={form.bubble_type}
+            onChange={(e) => setForm({ ...form, bubble_type: e.target.value as BubbleType })}
+          >
+            {(['campus', 'program', 'semester', 'section', 'subject', 'other'] as BubbleType[]).map(
+              (t) => (
+                <option key={t} value={t} className="bg-board-800">
+                  {t}
+                </option>
+              ),
+            )}
           </select>
         </div>
       </div>
@@ -319,58 +676,105 @@ function CreateSubBubble({ open, onClose, parentId, defaultType }: { open: boole
   );
 }
 
-function CreateForum({ open, onClose, bubbleId }: { open: boolean; onClose: () => void; bubbleId: number }) {
+/**
+ * Opening a forum.
+ *
+ * Which forums a bubble has is what keeps it legible, so it is a moderator's
+ * decision and gets a real dialog: you pick what goes in it and what it is
+ * called. Posting into a kind that has none will still open a default one, but
+ * that is the fallback, not the way you set a bubble up.
+ */
+function NewForum({
+  open,
+  onClose,
+  bubbleId,
+  bubbleName,
+}: {
+  open: boolean;
+  onClose: () => void;
+  bubbleId: number;
+  bubbleName: string;
+}) {
   const qc = useQueryClient();
-  const [form, setForm] = useState<{ title: string; description: string; forum_type: ForumType; allow_comments: boolean }>(
-    { title: '', description: '', forum_type: 'discussion', allow_comments: true },
-  );
+  const [title, setTitle] = useState('');
+  const [forumType, setForumType] = useState<ForumType>('discussion');
   const [error, setError] = useState<string | null>(null);
+
+  const close = () => {
+    setTitle('');
+    setError(null);
+    onClose();
+  };
+
   const create = useMutation({
-    mutationFn: () => forums.create({ ...form, bubble: bubbleId }),
+    mutationFn: () =>
+      forums.create({
+        bubble: bubbleId,
+        title: title.trim(),
+        forum_type: forumType,
+        allow_comments: forumType !== 'notice',
+      }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['forums'] });
-      onClose();
-      setForm({ title: '', description: '', forum_type: 'discussion', allow_comments: true });
+      close();
     },
     onError: (e) => setError(apiErrorMessage(e)),
   });
+
   return (
     <Modal
       open={open}
-      onClose={onClose}
-      title="Create forum"
+      onClose={close}
+      title={`New forum in ${bubbleName}`}
       footer={
         <>
-          <button className="btn-secondary" onClick={onClose}>Cancel</button>
-          <button className="btn-primary" disabled={create.isPending} onClick={() => create.mutate()}>
-            {create.isPending ? <Spinner className="h-4 w-4" /> : 'Create'}
+          <button className="btn-ghost" onClick={close}>
+            Cancel
+          </button>
+          <button
+            className="btn-primary"
+            disabled={!title.trim() || create.isPending}
+            onClick={() => create.mutate()}
+          >
+            {create.isPending ? <Spinner className="h-4 w-4" /> : 'Open it'}
           </button>
         </>
       }
     >
-      {error && <div className="mb-3 rounded bg-rose-50 p-2 text-rose-700">{error}</div>}
-      <div className="space-y-3">
-        <div>
-          <label className="label">Title</label>
-          <input className="input" value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} />
+      {error && (
+        <div className="mb-3 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-rose-300">
+          {error}
         </div>
-        <div>
-          <label className="label">Type</label>
-          <select className="input" value={form.forum_type} onChange={(e) => setForm({ ...form, forum_type: e.target.value as ForumType })}>
-            <option value="discussion">Discussion</option>
-            <option value="notice">Notice (mods only)</option>
-            <option value="poll">Poll (mods only)</option>
-          </select>
-        </div>
-        <div>
-          <label className="label">Description</label>
-          <textarea className="input" rows={3} value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} />
-        </div>
-        <label className="flex items-center gap-2 text-sm text-slate-700">
-          <input type="checkbox" checked={form.allow_comments} onChange={(e) => setForm({ ...form, allow_comments: e.target.checked })} />
-          Allow comments
-        </label>
-      </div>
+      )}
+      <label className="label">What goes in it</label>
+      <select
+        className="input"
+        value={forumType}
+        onChange={(e) => setForumType(e.target.value as ForumType)}
+      >
+        <option value="discussion" className="bg-board-800">
+          Discussions: anyone here can post, anyone can reply
+        </option>
+        <option value="notice" className="bg-board-800">
+          Notices: moderators post, everyone reads
+        </option>
+        <option value="poll" className="bg-board-800">
+          Polls: moderators ask, everyone votes
+        </option>
+      </select>
+      <label className="label mt-3">Name</label>
+      <input
+        className="input"
+        autoFocus
+        placeholder={
+          forumType === 'notice' ? 'Exam notices' : forumType === 'poll' ? 'Class polls' : 'Study group'
+        }
+        value={title}
+        onChange={(e) => setTitle(e.target.value)}
+      />
+      <p className="mt-3 text-[12.5px] leading-relaxed text-chalk-faint">
+        Everyone in {bubbleName} and every bubble beneath it will see this forum.
+      </p>
     </Modal>
   );
 }

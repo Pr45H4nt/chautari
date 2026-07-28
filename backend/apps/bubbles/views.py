@@ -4,7 +4,13 @@ from rest_framework import permissions, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.response import Response
 
-from .models import Bubble, BubbleJoinRequest, BubbleMembership, PermissionLevel
+from .models import (
+    PERMISSION_RANK,
+    Bubble,
+    BubbleJoinRequest,
+    BubbleMembership,
+    PermissionLevel,
+)
 from .permissions import (
     IsBubbleOwner,
     IsStaffRole,
@@ -16,6 +22,7 @@ from .serializers import (
     BubbleMembershipSerializer,
     BubbleSerializer,
     BubbleTreeSerializer,
+    MyBubbleSerializer,
 )
 
 
@@ -46,6 +53,22 @@ class BubbleViewSet(viewsets.ModelViewSet):
         roots = Bubble.objects.filter(parent__isnull=True)
         return Response(BubbleSerializer(roots, many=True, context={'request': request}).data)
 
+    @action(detail=False, methods=['get'], url_path='my')
+    def my(self, request):
+        """Bubbles the user holds a direct membership on, nearest the leaves first.
+
+        Deliberately direct memberships only, not inherited ones: a Staff user
+        inherits Root on every bubble on campus, and a sidebar listing all of
+        them is useless. What the user wants here is the handful of bubbles
+        they were actually added to.
+        """
+        qs = (
+            Bubble.objects.filter(memberships__user=request.user, is_archived=False)
+            .distinct()
+            .order_by('-level', 'name')
+        )
+        return Response(MyBubbleSerializer(qs, many=True, context={'request': request}).data)
+
     @action(detail=True, methods=['get'])
     def my_level(self, request, pk=None):
         bubble = self.get_object()
@@ -55,8 +78,38 @@ class BubbleViewSet(viewsets.ModelViewSet):
     def memberships(self, request, pk=None):
         bubble = self.get_object()
         if request.method == 'GET':
-            qs = BubbleMembership.objects.filter(bubble=bubble).select_related('user')
-            return Response(BubbleMembershipSerializer(qs, many=True).data)
+            # You may only see who is in a bubble you actually belong to (or one
+            # beneath it). Note this is stricter than content visibility, which
+            # also reaches upward: a campus notice is addressed to you, but the
+            # campus roster is not, and letting anyone read it would expose a
+            # directory of every student on campus.
+            if not has_at_least(request.user, bubble, PermissionLevel.MEMBER):
+                return Response(
+                    {'detail': 'You must be a member of this bubble to see who is in it.'},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+            # Everyone in this bubble or beneath it, matching members_count.
+            # A student sits on their section, so a programme roster built from
+            # direct rows alone would come back almost empty.
+            qs = BubbleMembership.objects.filter(
+                bubble__tree_id=bubble.tree_id,
+                bubble__lft__gte=bubble.lft,
+                bubble__rght__lte=bubble.rght,
+            ).select_related('user', 'bubble')
+
+            # One row per person, keeping the strongest level they hold anywhere
+            # in the subtree, so a teacher reads as Teacher and not as Member of
+            # some subject underneath.
+            best: dict[int, BubbleMembership] = {}
+            for m in qs:
+                held = best.get(m.user_id)
+                if held is None or PERMISSION_RANK[m.level] > PERMISSION_RANK[held.level]:
+                    best[m.user_id] = m
+            members = sorted(
+                best.values(),
+                key=lambda m: (-PERMISSION_RANK[m.level], m.user.first_name, m.user.username),
+            )
+            return Response(BubbleMembershipSerializer(members, many=True).data)
 
         if not has_at_least(request.user, bubble, PermissionLevel.OWNER):
             return Response(

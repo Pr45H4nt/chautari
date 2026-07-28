@@ -3,7 +3,7 @@ from rest_framework import filters, generics, permissions, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.response import Response
 
-from .serializers import ChangePasswordSerializer, UserSerializer
+from .serializers import ChangePasswordSerializer, PublicUserSerializer, UserSerializer
 
 User = get_user_model()
 
@@ -18,10 +18,13 @@ class MeView(generics.RetrieveUpdateAPIView):
 
 class UserViewSet(viewsets.ReadOnlyModelViewSet):
     queryset = User.objects.all().order_by('username')
-    serializer_class = UserSerializer
+    # Other people's records never carry an email address.
+    serializer_class = PublicUserSerializer
     permission_classes = (permissions.IsAuthenticated,)
     filter_backends = (filters.SearchFilter, filters.OrderingFilter)
-    search_fields = ('username', 'first_name', 'last_name', 'email')
+    # Email is deliberately not searchable: it would let anyone confirm whether
+    # a given address belongs to a campus account.
+    search_fields = ('username', 'first_name', 'last_name')
     ordering_fields = ('username', 'date_joined')
 
     @action(detail=False, methods=['post'], url_path='change-password')

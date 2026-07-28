@@ -1,22 +1,36 @@
 import { useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import clsx from 'clsx';
 import { bubbles, forums, posts } from '@/api';
-import { Avatar } from '@/components/Avatar';
 import { Breadcrumbs } from '@/components/Breadcrumbs';
 import { EmptyState } from '@/components/EmptyState';
-import { Modal } from '@/components/Modal';
+import { Compose } from '@/components/Compose';
 import { Spinner } from '@/components/Spinner';
-import { apiErrorMessage, timeAgo } from '@/lib/format';
+import { BoardCard } from '@/components/PostBits';
+import { forumTone } from '@/lib/forum';
+import type { Forum } from '@/api/types';
+
+/** The one-line explanation of what this kind of forum is for. */
+function forumSummary(forum: Forum): string {
+  const bits: string[] = [];
+  if (forum.forum_type === 'notice') bits.push('one-way');
+  if (!forum.allow_comments) bits.push('comments off');
+  if (forum.is_locked) bits.push('locked');
+  bits.push(`${forum.posts_count} post${forum.posts_count === 1 ? '' : 's'}`);
+  return bits.join(' · ');
+}
 
 export default function ForumDetail() {
   const { id } = useParams();
   const forumId = Number(id);
   const qc = useQueryClient();
-  const [open, setOpen] = useState(false);
+  const [composing, setComposing] = useState(false);
 
-  const { data: forum, isLoading } = useQuery({ queryKey: ['forum', forumId], queryFn: () => forums.get(forumId) });
+  const { data: forum, isLoading } = useQuery({
+    queryKey: ['forum', forumId],
+    queryFn: () => forums.get(forumId),
+  });
   const { data: bubble } = useQuery({
     queryKey: ['bubble', forum?.bubble],
     queryFn: () => bubbles.get(forum!.bubble),
@@ -27,132 +41,114 @@ export default function ForumDetail() {
     queryFn: () => posts.list({ forum: forumId }),
   });
 
-  const [newPost, setNewPost] = useState({ title: '', body: '', poll_options: ['', ''] });
-  const [error, setError] = useState<string | null>(null);
-  const create = useMutation({
-    mutationFn: () =>
-      posts.create({
-        forum: forumId,
-        title: newPost.title,
-        body: newPost.body,
-        poll_options_input:
-          forum?.forum_type === 'poll' ? newPost.poll_options.filter((o) => o.trim()) : undefined,
-      }),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ['posts'] });
-      setOpen(false);
-      setNewPost({ title: '', body: '', poll_options: ['', ''] });
-    },
-    onError: (e) => setError(apiErrorMessage(e)),
+  const refreshPosts = () => qc.invalidateQueries({ queryKey: ['posts'] });
+  const clear = useMutation({
+    mutationFn: (pid: number) => posts.markRead(pid),
+    onSuccess: refreshPosts,
+  });
+  const pollVote = useMutation({
+    mutationFn: ({ post, option }: { post: number; option: number }) =>
+      posts.pollVote(post, option),
+    onSuccess: refreshPosts,
   });
 
-  if (isLoading || !forum) return <div className="flex justify-center p-12"><Spinner /></div>;
+
+  if (isLoading || !forum) {
+    return (
+      <div className="flex justify-center p-12">
+        <Spinner />
+      </div>
+    );
+  }
+
+  const tone = forumTone[forum.forum_type];
+  // The server decides. Re-deriving it here would get campus and programme
+  // bubbles wrong: a student has no level on those bubbles but may still post
+  // in their discussion forums.
+  const canPost = forum.can_post;
+
+  const results = postList?.results ?? [];
 
   return (
     <div>
-      <Breadcrumbs
-        items={[
-          { to: '/bubbles', label: 'Bubbles' },
-          ...(bubble?.path ?? []).map((p) => ({ to: `/bubbles/${p.id}`, label: p.name })),
-          { to: `/bubbles/${forum.bubble}`, label: 'Forums' },
-          { label: forum.title },
-        ]}
-      />
-      <div className="mb-5 flex items-start justify-between gap-3">
-        <div>
-          <div className="mb-1 flex items-center gap-2">
-            <h1 className="text-2xl font-bold text-slate-900">{forum.title}</h1>
-            <span className="badge bg-slate-100 text-slate-600">{forum.forum_type}</span>
-            {forum.is_locked && <span className="badge bg-rose-100 text-rose-700">locked</span>}
-          </div>
-          {forum.description && <p className="max-w-2xl text-slate-600">{forum.description}</p>}
+      <header className="page pb-5 pt-[26px]">
+        <Breadcrumbs
+          items={[
+            ...(bubble?.path ?? []).map((p) => ({ to: `/bubbles/${p.id}`, label: p.name })),
+            { label: forum.title },
+          ]}
+        />
+        <div className="mt-2.5 flex flex-wrap items-end gap-4">
+          <h1 className="display text-[32px] md:text-[44px]">{forum.title}</h1>
+          <span
+            className={clsx(
+              'mb-1.5 flex-none',
+              forum.forum_type === 'notice' ? 'badge-solid' : 'badge-amber',
+            )}
+          >
+            {tone.label}
+          </span>
+          <span className="mb-2 text-[12.5px] text-chalk-quiet">{forumSummary(forum)}</span>
+          {canPost && (
+            <button className="btn-primary btn-sm mb-1 ml-auto" onClick={() => setComposing(true)}>
+              {forum.forum_type === 'notice' ? 'Post a notice' : forum.forum_type === 'poll' ? 'Ask a poll' : 'Write a post'}
+            </button>
+          )}
         </div>
-        {!forum.is_locked && (
-          <button className="btn-primary" onClick={() => setOpen(true)}>
-            + New post
-          </button>
+        {forum.description && (
+          <p className="mt-3 max-w-2xl text-[13px] leading-relaxed text-chalk-quiet">
+            {forum.description}
+          </p>
+        )}
+      </header>
+
+      <div className="page pb-10 pt-6">
+        {!results.length ? (
+          <EmptyState
+            title="Nothing posted yet"
+            description={
+              canPost
+                ? 'Be the first to post here.'
+                : forum.forum_type === 'notice'
+                  ? 'Notices from your teachers and CR will appear here.'
+                  : 'Nothing has been posted here yet.'
+            }
+            action={
+              canPost ? (
+                <button className="btn-ghost" onClick={() => setComposing(true)}>
+                  Write a post
+                </button>
+              ) : undefined
+            }
+          />
+        ) : (
+          /* The forum's own column, in the same materials as everywhere else:
+             a notice is amber until you clear it, a slip is paper. */
+          <div className="flex flex-col gap-3">
+            {results.map((p) => (
+              <BoardCard
+                key={p.id}
+                post={p}
+                showBoard={false}
+                onClear={() => clear.mutate(p.id)}
+                onVote={(o) => pollVote.mutate({ post: p.id, option: o })}
+              />
+            ))}
+          </div>
         )}
       </div>
 
-      {!postList?.results.length ? (
-        <EmptyState title="No posts yet" description="Be the first to start a thread." />
-      ) : (
-        <div className="space-y-2">
-          {postList.results.map((p) => (
-            <Link
-              key={p.id}
-              to={`/posts/${p.id}`}
-              className={clsx('card flex gap-3 p-4 hover:border-brand-300', p.is_pinned && 'border-amber-200 bg-amber-50/40')}
-            >
-              <Avatar name={p.author_detail?.username} src={p.author_detail?.avatar} />
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-2">
-                  {p.is_pinned && <span className="badge bg-amber-100 text-amber-800">📌 pinned</span>}
-                  <div className="font-semibold text-slate-800">{p.title}</div>
-                </div>
-                {p.body && <div className="line-clamp-2 text-sm text-slate-500">{p.body}</div>}
-                <div className="mt-1 flex flex-wrap gap-3 text-xs text-slate-500">
-                  <span>{p.author_detail?.username ?? 'unknown'}</span>
-                  <span>{timeAgo(p.created_at)}</span>
-                  <span>↑ {p.score}</span>
-                  <span>{p.comments_count} comments</span>
-                </div>
-              </div>
-            </Link>
-          ))}
-        </div>
+      {composing && (
+        <Compose
+          bubbleId={forum.bubble}
+          bubbleName={forum.bubble_name}
+          reach={bubble?.members_count ?? 0}
+          forums={[forum]}
+          initial={forum.forum_type}
+          canOpenForum={false}
+          onClose={() => setComposing(false)}
+        />
       )}
-
-      <Modal
-        open={open}
-        onClose={() => setOpen(false)}
-        title="New post"
-        footer={
-          <>
-            <button className="btn-secondary" onClick={() => setOpen(false)}>Cancel</button>
-            <button className="btn-primary" disabled={create.isPending} onClick={() => create.mutate()}>
-              {create.isPending ? <Spinner className="h-4 w-4" /> : 'Post'}
-            </button>
-          </>
-        }
-      >
-        {error && <div className="mb-3 rounded bg-rose-50 p-2 text-rose-700">{error}</div>}
-        <div className="space-y-3">
-          <div>
-            <label className="label">Title</label>
-            <input className="input" value={newPost.title} onChange={(e) => setNewPost({ ...newPost, title: e.target.value })} />
-          </div>
-          <div>
-            <label className="label">Body</label>
-            <textarea className="input" rows={5} value={newPost.body} onChange={(e) => setNewPost({ ...newPost, body: e.target.value })} />
-          </div>
-          {forum.forum_type === 'poll' && (
-            <div>
-              <label className="label">Poll options</label>
-              {newPost.poll_options.map((o, i) => (
-                <input
-                  key={i}
-                  className="input mb-2"
-                  placeholder={`Option ${i + 1}`}
-                  value={o}
-                  onChange={(e) => {
-                    const next = [...newPost.poll_options];
-                    next[i] = e.target.value;
-                    setNewPost({ ...newPost, poll_options: next });
-                  }}
-                />
-              ))}
-              <button
-                type="button"
-                className="btn-ghost"
-                onClick={() => setNewPost({ ...newPost, poll_options: [...newPost.poll_options, ''] })}
-              >
-                + Add option
-              </button>
-            </div>
-          )}
-        </div>
-      </Modal>
     </div>
   );
 }

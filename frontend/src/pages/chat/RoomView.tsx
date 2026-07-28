@@ -1,11 +1,16 @@
-import { useEffect, useRef, useState } from 'react';
-import { useParams } from 'react-router-dom';
+import { useState } from 'react';
+import { Link, useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { chat } from '@/api';
-import { Avatar } from '@/components/Avatar';
 import { Spinner } from '@/components/Spinner';
+import {
+  ChatShell,
+  Composer,
+  ConversationHeader,
+  MessageList,
+} from '@/components/ChatPanes';
 import { useAuth } from '@/stores/auth';
-import { timeAgo } from '@/lib/format';
+import { RoomsListPane } from './RoomsListPane';
 
 export default function RoomView() {
   const { id } = useParams();
@@ -13,7 +18,6 @@ export default function RoomView() {
   const qc = useQueryClient();
   const { user } = useAuth();
   const [body, setBody] = useState('');
-  const bottomRef = useRef<HTMLDivElement>(null);
 
   const { data: room } = useQuery({ queryKey: ['room', roomId], queryFn: () => chat.rooms.get(roomId) });
   const { data: messages } = useQuery({
@@ -23,15 +27,12 @@ export default function RoomView() {
     enabled: !!room?.is_member,
   });
 
-  useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages]);
-
   const send = useMutation({
     mutationFn: () => chat.rooms.send(roomId, body),
     onSuccess: () => {
       setBody('');
       qc.invalidateQueries({ queryKey: ['room-messages', roomId] });
+      qc.invalidateQueries({ queryKey: ['rooms'] });
     },
   });
   const join = useMutation({
@@ -39,58 +40,68 @@ export default function RoomView() {
     onSuccess: () => qc.invalidateQueries({ queryKey: ['room', roomId] }),
   });
 
-  if (!room) return <div className="flex justify-center p-12"><Spinner /></div>;
-
-  if (!room.is_member) {
-    return (
-      <div className="card p-6 text-center">
-        <h1 className="mb-2 text-xl font-semibold text-slate-900">{room.name}</h1>
-        {room.description && <p className="mb-4 text-sm text-slate-500">{room.description}</p>}
-        <button className="btn-primary" onClick={() => join.mutate()}>Join room</button>
-      </div>
-    );
-  }
-
   return (
-    <div className="flex h-[calc(100vh-7rem)] flex-col card overflow-hidden">
-      <header className="border-b border-slate-200 px-4 py-3">
-        <div className="text-base font-semibold text-slate-900">{room.name}</div>
-        {room.description && <div className="text-xs text-slate-500">{room.description}</div>}
-      </header>
-      <div className="flex-1 space-y-3 overflow-y-auto p-4">
-        {messages?.map((m) => {
-          const mine = m.sender === user?.id;
-          return (
-            <div key={m.id} className={`flex gap-2 ${mine ? 'flex-row-reverse' : ''}`}>
-              <Avatar size="sm" name={m.sender_detail?.username} src={m.sender_detail?.avatar} />
-              <div className={`max-w-[75%] rounded-lg px-3 py-2 text-sm ${mine ? 'bg-brand-600 text-white' : 'bg-slate-100 text-slate-800'}`}>
-                {!mine && <div className="mb-0.5 text-xs font-medium opacity-70">{m.sender_detail?.username}</div>}
-                <div className="whitespace-pre-wrap">{m.body}</div>
-                <div className={`mt-1 text-[10px] ${mine ? 'text-brand-100' : 'text-slate-500'}`}>{timeAgo(m.created_at)}</div>
-              </div>
-            </div>
-          );
-        })}
-        <div ref={bottomRef} />
-      </div>
-      <form
-        className="flex gap-2 border-t border-slate-200 p-3"
-        onSubmit={(e) => {
-          e.preventDefault();
-          if (body.trim()) send.mutate();
-        }}
-      >
-        <input
-          className="input"
-          placeholder="Type a message…"
-          value={body}
-          onChange={(e) => setBody(e.target.value)}
-          autoFocus
-        />
-        <button className="btn-primary" disabled={!body.trim() || send.isPending}>
-          Send
-        </button>
-      </form>
-    </div>
+    <ChatShell showListOnMobile={false} list={<RoomsListPane />}>
+      {!room ? (
+        <div className="flex flex-1 items-center justify-center">
+          <Spinner />
+        </div>
+      ) : !room.is_member ? (
+        <div className="flex flex-1 flex-col items-center justify-center gap-3 px-6 text-center">
+          <div className="font-serif text-2xl text-chalk-bright">{room.name}</div>
+          {room.description && (
+            <p className="max-w-sm text-sm leading-relaxed text-chalk-quiet">
+              {room.description}
+            </p>
+          )}
+          <p className="text-[12.5px] text-chalk-faint">
+            {room.members_count} member{room.members_count === 1 ? '' : 's'}
+          </p>
+          <button
+            className="btn-primary mt-2"
+            disabled={join.isPending}
+            onClick={() => join.mutate()}
+          >
+            {join.isPending ? <Spinner className="h-4 w-4 text-board-900" /> : 'Join room'}
+          </button>
+        </div>
+      ) : (
+        <>
+          <ConversationHeader
+            title={room.name}
+            subtitle={
+              <>
+                {room.bubble && room.bubble_name && (
+                  <>
+                    attached to{' '}
+                    <Link to={`/bubbles/${room.bubble}`} className="text-chalk-dim hover:text-amber">
+                      {room.bubble_name}
+                    </Link>
+                    {' · '}
+                  </>
+                )}
+                {room.members_count} member{room.members_count === 1 ? '' : 's'}
+                {room.is_private && ' · private'}
+              </>
+            }
+            aside={
+              <span className="text-[11.5px] text-chalk-faint">updates every few seconds</span>
+            }
+          />
+          <MessageList
+            messages={messages ?? []}
+            currentUserId={user?.id ?? -1}
+            emptyText="Nothing said here yet. Start it off."
+          />
+          <Composer
+            value={body}
+            onChange={setBody}
+            onSend={() => send.mutate()}
+            disabled={send.isPending}
+            placeholder={`Message ${room.name}…`}
+          />
+        </>
+      )}
+    </ChatShell>
   );
 }

@@ -39,7 +39,7 @@ class RoomViewSet(viewsets.ModelViewSet):
         room = self.get_object()
         if room.is_private:
             return Response(
-                {'detail': 'Private room — invitation required.'},
+                {'detail': 'Private room: invitation required.'},
                 status=status.HTTP_403_FORBIDDEN,
             )
         membership, _ = RoomMembership.objects.get_or_create(room=room, user=request.user)

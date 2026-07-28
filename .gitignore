@@ -45,3 +45,6 @@ yarn-error.log*
 # --- Build / cache ----------------------------------------------------------
 *.tsbuildinfo
 .parcel-cache/
+
+docs/
+RYAN_Final_Project_Report_updated.pdf

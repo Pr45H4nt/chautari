@@ -5,7 +5,7 @@ Usage:
     python manage.py seed --reset        # wipe existing seed data first
     python manage.py seed --users 60     # control user count
 
-Login as any seeded user with password "chautari123" — or use the staff
+Login as any seeded user with password "chautari123", or use the staff
 account `staff` (also "chautari123") for full admin access.
 """
 
@@ -29,6 +29,8 @@ from apps.forums.models import (
     PollOption,
     PollVote,
     Post,
+    PostShare,
+    Report,
     Vote,
 )
 
@@ -50,7 +52,7 @@ LAST_NAMES = [
 DISCUSSION_TITLES = [
     'Best resources for learning Django?',
     'Anyone forming a study group for the midterm?',
-    'Lab today — bring your own laptop',
+    'Lab today: bring your own laptop',
     'Confused about question 4 in the assignment',
     'Internship opportunities posted on the notice board',
     'Project ideas for our final-year submission',
@@ -60,12 +62,12 @@ DISCUSSION_TITLES = [
 DISCUSSION_BODIES = [
     "I've been working through the official tutorial and it's been pretty helpful. Anyone have other suggestions?",
     "We could meet at the library around 4pm. Let me know if you're in!",
-    'Reminder from the TA — the lab demo will be on docker today.',
+    'Reminder from the TA: the lab demo will be on docker today.',
     "I keep getting a TypeError on the recursive case. Walking through it on paper now.",
     'Three companies have posted JD on the noticeboard near the dean office. Worth checking out.',
     "Thinking of building a campus event tracker using DRF + React. Looking for 2 collaborators.",
     'Past papers + group revision over chai. Classic combo.',
-    'Try the cheat sheet on Big-O notation — saved my week.',
+    'Try the cheat sheet on Big-O notation: saved my week.',
 ]
 NOTICE_TITLES = [
     'Mid-term examination schedule released',
@@ -90,7 +92,7 @@ POLL_OPTIONS_BY_TITLE = {
     'Vote for the class trip destination': ['Pokhara', 'Chitwan', 'Nagarkot', 'Lumbini'],
 }
 COMMENT_BODIES = [
-    "Good point — I hadn't thought of that.",
+    "Good point: I hadn't thought of that.",
     "Strongly agree.",
     "Counter-argument: have you considered the edge case where input is empty?",
     "Where did you find this?",
@@ -103,7 +105,7 @@ ROOM_NAMES = [
     'BIT-1A General',
     'CSIT Project Hub',
     'Late-night coders',
-    'Final year — Resources',
+    'Final year: Resources',
     'Mathematics doubts',
 ]
 ROOM_MESSAGES = [
@@ -147,8 +149,10 @@ class Command(BaseCommand):
         self._assign_memberships(users, bubbles)
         forums_by_bubble = self._create_forums(users, bubbles)
         self._create_posts_and_comments(users, forums_by_bubble)
+        self._create_broadcast_posts(users, bubbles)
         self._create_rooms_and_dms(users, bubbles)
         self._create_join_requests(users, bubbles)
+        self._create_moderation_queue(users, bubbles)
 
         self.stdout.write(self.style.SUCCESS('\n✓ Seed complete.'))
         self.stdout.write(f'  Users:       {User.objects.count()}')
@@ -197,7 +201,7 @@ class Command(BaseCommand):
                 'institution': 'Patan Multiple Campus',
                 'is_staff': True,
                 'is_superuser': True,
-                'bio': 'Campus IT lead — Root admin of CHAUTARI.',
+                'bio': 'Campus IT lead: Root admin of CHAUTARI.',
             },
         )
         if created:
@@ -375,6 +379,43 @@ class Command(BaseCommand):
         forums_by_bubble: dict[int, list[Forum]] = {}
         staff = users['staff']
 
+        # Campus-wide: the boards that make the top of the tree worth having.
+        # Without these the campus bubble looks like an empty placeholder, when
+        # in fact it is the only place a message reaches the whole institution.
+        campus_forums: list[Forum] = []
+        program_forums: list[Forum] = []
+        for campus in bubbles['campus']:
+            campus_forums.append(Forum.objects.create(
+                bubble=campus, title='Campus notices', forum_type=ForumType.NOTICE,
+                description='Official announcements for the whole campus. Staff only.',
+                allow_comments=False, created_by=staff,
+            ))
+            campus_forums.append(Forum.objects.create(
+                bubble=campus, title='Campus square', forum_type=ForumType.DISCUSSION,
+                description=(
+                    'Open to every student on campus. Events, hackathons, lost and found, '
+                    'anything that is not for one section alone.'
+                ),
+                created_by=staff,
+            ))
+
+        # Per-programme: where one batch reaches another. A Semester 2 student
+        # cannot post into Semester 8 (siblings), but both read the programme
+        # above them, so this is where a farewell or an inter-batch event goes.
+        for program in bubbles['program']:
+            mod_user = self._pick_mod_for(program, users) or staff
+            program_forums.append(Forum.objects.create(
+                bubble=program, title=f'{program.name} notices', forum_type=ForumType.NOTICE,
+                description=f'Official notices for everyone in {program.name}.',
+                allow_comments=False, created_by=mod_user,
+            ))
+            program_forums.append(Forum.objects.create(
+                bubble=program, title=f'{program.name} common room',
+                forum_type=ForumType.DISCUSSION,
+                description=f'All batches of {program.name}, all semesters, one room.',
+                created_by=mod_user,
+            ))
+
         # Per-section: 1 notice forum + 1 discussion + 1 poll
         for section in bubbles['section']:
             mod_user = self._pick_mod_for(section, users) or staff
@@ -489,6 +530,64 @@ class Command(BaseCommand):
                                     defaults={'value': random.choices([1, -1], weights=[6, 1])[0]},
                                 )
 
+    def _create_broadcast_posts(self, users, bubbles):
+        """Posts that only make sense at the top of the tree.
+
+        Without these the campus and programme bubbles look like empty
+        placeholders, when they are in fact the only places a message reaches an
+        audience wider than one section. Each demonstrates a real situation:
+        a campus-wide event, and one batch reaching another.
+        """
+        self.stdout.write('Creating campus-wide & programme-wide posts…')
+        now = timezone.now()
+        staff = users['staff']
+        a_student = random.choice(users['students'])
+        a_cr = random.choice(users['crs']) if users['crs'] else a_student
+
+        campus_ids = [b.id for b in bubbles['campus']]
+        program_ids = [b.id for b in bubbles['program']]
+
+        for forum in Forum.objects.filter(bubble_id__in=campus_ids):
+            if forum.forum_type == ForumType.NOTICE:
+                p = Post.objects.create(
+                    forum=forum, author=staff, is_pinned=True,
+                    title='Winter break: campus closed 25 Poush to 8 Magh',
+                    body='All departments closed. Hostel residents should inform the warden.',
+                )
+                age = timedelta(days=3)
+            else:
+                p = Post.objects.create(
+                    forum=forum, author=a_student,
+                    title='HackPatan 2083: 24-hour hackathon, open to every programme',
+                    body=(
+                        'Teams of 3. BBA, BIT, BEd, everyone. Registration closes Friday. '
+                        'Posting here because it is not a one-section thing.'
+                    ),
+                )
+                age = timedelta(hours=6)
+            Post.objects.filter(pk=p.pk).update(created_at=now - age)
+
+        for forum in Forum.objects.filter(bubble_id__in=program_ids):
+            if forum.forum_type == ForumType.DISCUSSION:
+                p = Post.objects.create(
+                    forum=forum, author=a_cr,
+                    title='Farewell for the graduating batch: contributions and ideas',
+                    body=(
+                        'Juniors from every semester are chipping in. Posting at programme '
+                        'level so the final-year batch actually sees it.'
+                    ),
+                )
+                age = timedelta(days=1)
+            else:
+                teacher = random.choice(users['teachers']) if users['teachers'] else staff
+                p = Post.objects.create(
+                    forum=forum, author=teacher, is_pinned=True,
+                    title='Board exam form deadline applies to every semester',
+                    body='Submit through your CR by Friday. This applies to all batches.',
+                )
+                age = timedelta(days=2)
+            Post.objects.filter(pk=p.pk).update(created_at=now - age)
+
     def _create_rooms_and_dms(self, users, bubbles):
         self.stdout.write('Creating rooms & DMs…')
         all_users = users['teachers'] + users['crs'] + users['students']
@@ -498,7 +597,7 @@ class Command(BaseCommand):
             owner = random.choice(users['crs'] + users['teachers'])
             bubble = random.choice(bubbles['section']) if random.random() < 0.6 else None
             room = Room.objects.create(
-                name=name, description=f'{name} — group chat.',
+                name=name, description=f'{name}: group chat.',
                 bubble=bubble, is_private=False, created_by=owner,
             )
             members = random.sample(all_users, k=random.randint(8, min(20, len(all_users))))
@@ -550,4 +649,54 @@ class Command(BaseCommand):
             BubbleJoinRequest.objects.create(
                 bubble=target, user=student,
                 message=f'Hi, I transferred from another section and would like to join {target.name}.',
+            )
+
+    def _create_moderation_queue(self, users, bubbles):
+        """One of each thing a moderator is asked to decide, so the queue is
+        never empty in a demo: a report, a removal, and a sibling share."""
+        self.stdout.write('Creating moderation queue…')
+        sections = bubbles['section']
+        if len(sections) < 2 or not users['students']:
+            return
+
+        section_posts = list(
+            Post.objects.filter(forum__bubble__in=sections, is_removed=False).order_by('?')[:3]
+        )
+        if not section_posts:
+            return
+
+        # A report waiting on a moderator.
+        reported = section_posts[0]
+        reporter = next(
+            (u for u in users['students'] if u.id != reported.author_id), users['students'][0],
+        )
+        Report.objects.get_or_create(
+            reporter=reporter, post=reported,
+            defaults={
+                'reason': Report.Reason.OFF_TOPIC,
+                'detail': 'This is about another section, not ours.',
+            },
+        )
+
+        # Something already removed, to show the tombstone and the audit trail.
+        if len(section_posts) > 1:
+            mod = (
+                BubbleMembership.objects
+                .filter(bubble=section_posts[1].forum.bubble, level__in=['mod', 'owner'])
+                .select_related('user').first()
+            )
+            if mod:
+                section_posts[1].mark_removed(mod.user, 'Duplicate of the pinned notice.')
+
+        # A farewell post asking a sibling section to join in: the case the
+        # tree cannot serve on its own.
+        origin, neighbour = sections[0], sections[1]
+        farewell = Post.objects.filter(forum__bubble=origin).order_by('?').first()
+        if farewell:
+            PostShare.objects.get_or_create(
+                post=farewell, bubble=neighbour,
+                defaults={
+                    'requested_by': farewell.author,
+                    'message': 'Farewell is for the whole batch: come plan it with us.',
+                },
             )

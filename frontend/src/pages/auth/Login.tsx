@@ -29,38 +29,59 @@ export default function Login() {
   };
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-gradient-to-br from-brand-50 to-slate-100 p-4">
-      <form onSubmit={onSubmit} className="card w-full max-w-md p-8">
-        <h1 className="mb-1 text-2xl font-bold text-slate-900">CHAUTARI</h1>
-        <p className="mb-6 text-sm text-slate-500">Sign in to your account.</p>
-        {error && (
-          <div className="mb-4 rounded-md bg-rose-50 p-3 text-sm text-rose-700">{error}</div>
-        )}
-        <label className="label">Username</label>
-        <input
-          className="input mb-3"
-          autoFocus
-          value={username}
-          onChange={(e) => setUsername(e.target.value)}
-          required
-        />
-        <label className="label">Password</label>
-        <input
-          type="password"
-          className="input mb-5"
-          value={password}
-          onChange={(e) => setPassword(e.target.value)}
-          required
-        />
-        <button type="submit" className="btn-primary w-full" disabled={loading}>
-          {loading ? <Spinner className="h-4 w-4" /> : 'Sign in'}
-        </button>
-        <p className="mt-5 text-center text-xs text-slate-500">
-          Accounts are issued by your campus administrator.
-          <br />
-          Don&apos;t have one? Contact your Staff lead.
-        </p>
-      </form>
+    <div className="flex min-h-screen items-center justify-center bg-board-900 p-4">
+      <div className="flex w-full max-w-[360px] flex-col items-center">
+        <div className="font-deva text-lg text-chalk-faint">चौतारी</div>
+        <div className="font-serif text-[52px] leading-[1.1] text-amber">Chautari</div>
+        <div className="mt-2 text-center text-sm text-chalk-quiet">The campus notice board.</div>
+
+        <form onSubmit={onSubmit} className="mt-8 flex w-full flex-col gap-2.5">
+          {error && (
+            <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-sm text-rose-300">
+              {error}
+            </div>
+          )}
+          <div>
+            <label className="label" htmlFor="username">
+              Username
+            </label>
+            <input
+              id="username"
+              className="input"
+              autoFocus
+              autoComplete="username"
+              value={username}
+              onChange={(e) => setUsername(e.target.value)}
+              required
+            />
+          </div>
+          <div>
+            <label className="label" htmlFor="password">
+              Password
+            </label>
+            <input
+              id="password"
+              type="password"
+              className="input"
+              autoComplete="current-password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              required
+            />
+          </div>
+          <button type="submit" className="btn-primary mt-1.5 w-full" disabled={loading}>
+            {loading ? <Spinner className="h-4 w-4 text-board-900" /> : 'Sign in'}
+          </button>
+          <div className="text-center text-xs text-chalk-faint">
+            Forgot your password? Ask your CR or campus staff.
+          </div>
+        </form>
+
+        <div className="mt-6 text-[11.5px] uppercase tracking-[.04em] text-chalk-faint">
+          Patan Multiple Campus · Pilot
+        </div>
+        <div className="mt-6 text-[12.5px] text-chalk-faint">Patan Multiple Campus</div>
+      </div>
     </div>
   );
 }

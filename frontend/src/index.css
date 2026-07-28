@@ -6,35 +6,180 @@ html, body, #root {
   height: 100%;
 }
 body {
-  @apply bg-slate-50 text-slate-900 antialiased;
+  @apply bg-board-900 text-chalk antialiased;
+}
+
+::placeholder {
+  @apply text-chalk-faint;
+}
+
+/* Dark scrollbars: a light gutter on a dark app reads as a rendering bug. */
+* {
+  scrollbar-color: theme('colors.board.500') transparent;
+  scrollbar-width: thin;
+}
+*::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+*::-webkit-scrollbar-thumb {
+  @apply rounded-full border-[3px] border-solid border-transparent bg-board-500 bg-clip-content;
+}
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+/* The board tab strip scrolls but shouldn't show a bar doing it. */
+.no-bar::-webkit-scrollbar {
+  display: none;
+}
+.no-bar {
+  scrollbar-width: none;
 }
 
 @layer components {
-  .btn {
-    @apply inline-flex items-center justify-center gap-2 rounded-md px-3 py-2 text-sm font-medium transition select-none disabled:opacity-50 disabled:cursor-not-allowed;
+  /* --- type --- */
+  .display {
+    @apply font-serif font-normal leading-none text-chalk-bright;
   }
-  .btn-primary {
-    @apply btn bg-brand-600 text-white hover:bg-brand-700;
+  .eyebrow {
+    @apply text-[11px] font-bold uppercase tracking-eyebrow text-chalk-faint;
   }
-  .btn-secondary {
-    @apply btn border border-slate-300 bg-white text-slate-700 hover:bg-slate-100;
+  .eyebrow-amber {
+    @apply text-[11px] font-bold uppercase tracking-eyebrow text-amber;
   }
-  .btn-ghost {
-    @apply btn text-slate-600 hover:bg-slate-100;
+  .eyebrow-quiet {
+    @apply text-[11px] font-bold uppercase tracking-eyebrow text-chalk-quiet;
   }
-  .btn-danger {
-    @apply btn bg-rose-600 text-white hover:bg-rose-700;
+  .meta {
+    @apply text-xs text-chalk-faint;
   }
-  .input {
-    @apply w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm shadow-sm placeholder-slate-400 focus:border-brand-500 focus:outline-none focus:ring-2 focus:ring-brand-200;
+
+  /* ============ THE BOARD ============
+     Three materials, and the difference between them is the whole point:
+
+     .notice   amber, printed, dark ink. Somebody with the authority to post it
+               put it up, and it stays up until you clear it.
+     .paper    a pale sheet. Somebody's words, pinned next to the notices.
+     dark card everything that is neither: polls, rooms, subjects, people.
+
+     Both are lifted off the wall with a shadow and pinned at a slight angle.
+     They are objects on a board, not rows in a feed. */
+  .notice {
+    @apply rounded-[3px] bg-amber text-board-850 shadow-slip-notice;
   }
-  .label {
-    @apply mb-1 block text-sm font-medium text-slate-700;
+  .paper {
+    @apply rounded-[3px] bg-paper text-paper-ink shadow-slip;
+  }
+  /* A notice you have cleared stops shouting and keeps only its warm edge, so
+     the amber in a column is always exactly what is still owed. */
+  .notice-cleared {
+    @apply rounded-[3px] border border-board-600 border-l-2 border-l-amber-deep bg-board-800;
   }
   .card {
-    @apply rounded-lg border border-slate-200 bg-white shadow-sm;
+    @apply rounded-[3px] border border-board-600 bg-board-800;
   }
+  .card-hover {
+    @apply transition-colors hover:border-board-500;
+  }
+  .card-hover-amber {
+    @apply transition-colors hover:border-amber;
+  }
+  /* Pinned at an angle, and lifting a little when you reach for it. Kept on
+     the wrapper so the rotation and the hover translate don't fight. */
+  .pinned {
+    @apply transition-transform duration-150;
+  }
+  .pinned:hover {
+    @apply -translate-y-0.5;
+  }
+  /* The dashed outline that says "something could go here". */
+  .hint-box {
+    @apply rounded-[3px] border border-dashed border-board-600 text-chalk-faint transition-colors hover:border-board-500 hover:text-chalk-quiet;
+  }
+  /* A full sheet: one post, opened. */
+  .sheet-notice {
+    @apply rounded-[3px] bg-amber text-board-850 shadow-sheet;
+  }
+  .sheet-paper {
+    @apply rounded-[3px] bg-paper text-paper-ink shadow-sheet;
+  }
+
+  /* --- controls --- */
+  .btn {
+    @apply inline-flex select-none items-center justify-center gap-2 rounded-lg px-4 py-2 text-sm font-semibold transition disabled:cursor-not-allowed disabled:opacity-50;
+  }
+  .btn-primary {
+    @apply btn bg-amber text-board-850 hover:bg-amber-light;
+  }
+  .btn-ghost {
+    @apply btn border border-board-500 text-chalk-muted hover:border-chalk-quiet hover:text-chalk;
+  }
+  .btn-danger {
+    @apply btn border border-rose-500/40 text-rose-400 hover:bg-rose-500/10;
+  }
+  .btn-sm {
+    @apply rounded-md px-3.5 py-[7px] text-[12.5px];
+  }
+  /* The button printed *on* a notice: black on amber, the inverse of the app. */
+  .btn-on-notice {
+    @apply w-full rounded-[5px] bg-board-850 py-2.5 text-[12.5px] font-bold text-amber transition-opacity hover:opacity-90 disabled:opacity-50;
+  }
+
+  .input {
+    @apply w-full rounded-lg border border-board-600 bg-board-800 px-4 py-3 text-[14.5px] text-chalk outline-none transition focus:border-amber;
+  }
+  .textarea {
+    @apply input resize-y leading-relaxed;
+  }
+  .label {
+    @apply mb-1.5 block text-[13px] text-chalk-quiet;
+  }
+  /* The search wells in the header, on Campus and in the drawer. */
+  .well {
+    @apply rounded-lg border border-board-600 bg-board-800 px-4 py-3 text-sm text-chalk-faint;
+  }
+
+  /* --- tags --- */
   .badge {
-    @apply inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium;
+    @apply inline-flex items-center rounded-full px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-tag;
+  }
+  .badge-outline {
+    @apply badge border border-board-500 text-chalk-quiet;
+  }
+  .badge-amber {
+    @apply badge border border-amber/45 text-amber;
+  }
+  .badge-solid {
+    @apply badge bg-amber text-board-850;
+  }
+  /* The rounded pills: subjects, forums, bubbles on a profile.
+     Filled means you're in it. */
+  .pill {
+    @apply inline-flex items-center gap-1.5 rounded-full border border-board-600 bg-board-800 px-[15px] py-2 text-[13px] text-chalk-dim transition-colors hover:border-board-500 hover:text-chalk;
+  }
+  .pill-mine {
+    @apply pill border-board-500 text-chalk;
+  }
+
+  /* One gutter for the whole app. The header and every page sit in this, so
+     a page's left edge always lines up with the wordmark above it and the
+     right-hand gutter is the same width on every screen. Narrower reading
+     columns go *inside* it rather than picking their own centring. */
+  .page {
+    @apply mx-auto w-full max-w-[1400px] px-4 md:px-[26px];
+  }
+
+  /* --- header --- */
+  .header-btn {
+    @apply flex-none whitespace-nowrap rounded-lg border border-board-600 px-[15px] py-[7px] text-[13px] text-chalk-muted transition-colors hover:border-board-500 hover:text-chalk;
+  }
+  .header-btn-on {
+    @apply border-amber text-amber hover:border-amber hover:text-amber;
+  }
+  .board-tab {
+    @apply flex-none whitespace-nowrap rounded-full border border-transparent px-[13px] py-[7px] text-[12.5px] text-chalk-quiet transition-colors hover:text-chalk-dim;
+  }
+  .board-tab-on {
+    @apply border-board-500 bg-board-750 text-chalk-bright hover:text-chalk-bright;
   }
 }

@@ -1,6 +1,6 @@
 from rest_framework import serializers
 
-from apps.accounts.serializers import UserSerializer
+from apps.accounts.serializers import PublicUserSerializer
 
 from .models import DirectMessage, DirectThread, Room, RoomMembership, RoomMessage
 
@@ -8,14 +8,29 @@ from .models import DirectMessage, DirectThread, Room, RoomMembership, RoomMessa
 class RoomSerializer(serializers.ModelSerializer):
     members_count = serializers.SerializerMethodField()
     is_member = serializers.SerializerMethodField()
+    bubble_name = serializers.CharField(source='bubble.name', read_only=True, default=None)
+    last_message = serializers.SerializerMethodField()
 
     class Meta:
         model = Room
         fields = (
-            'id', 'name', 'description', 'bubble', 'is_private',
-            'created_by', 'members_count', 'is_member', 'created_at',
+            'id', 'name', 'description', 'bubble', 'bubble_name', 'is_private',
+            'created_by', 'members_count', 'is_member', 'last_message', 'created_at',
         )
         read_only_fields = ('id', 'created_by', 'created_at')
+
+    def get_last_message(self, obj: Room):
+        """Preview line for the room list: sender and body, nothing else."""
+        msg = obj.messages.order_by('-created_at').first()
+        if msg is None:
+            return None
+        return {
+            'body': '' if msg.is_deleted else msg.body,
+            'is_deleted': msg.is_deleted,
+            'sender_name': msg.sender.get_short_name() or msg.sender.username if msg.sender else None,
+            'sender': msg.sender_id,
+            'created_at': msg.created_at,
+        }
 
     def get_members_count(self, obj: Room) -> int:
         return obj.members.count()
@@ -26,7 +41,7 @@ class RoomSerializer(serializers.ModelSerializer):
 
 
 class RoomMembershipSerializer(serializers.ModelSerializer):
-    user_detail = UserSerializer(source='user', read_only=True)
+    user_detail = PublicUserSerializer(source='user', read_only=True)
 
     class Meta:
         model = RoomMembership
@@ -35,7 +50,7 @@ class RoomMembershipSerializer(serializers.ModelSerializer):
 
 
 class RoomMessageSerializer(serializers.ModelSerializer):
-    sender_detail = UserSerializer(source='sender', read_only=True)
+    sender_detail = PublicUserSerializer(source='sender', read_only=True)
 
     class Meta:
         model = RoomMessage
@@ -44,8 +59,8 @@ class RoomMessageSerializer(serializers.ModelSerializer):
 
 
 class DirectThreadSerializer(serializers.ModelSerializer):
-    user_a_detail = UserSerializer(source='user_a', read_only=True)
-    user_b_detail = UserSerializer(source='user_b', read_only=True)
+    user_a_detail = PublicUserSerializer(source='user_a', read_only=True)
+    user_b_detail = PublicUserSerializer(source='user_b', read_only=True)
     last_message = serializers.SerializerMethodField()
 
     class Meta:
@@ -59,7 +74,7 @@ class DirectThreadSerializer(serializers.ModelSerializer):
 
 
 class DirectMessageSerializer(serializers.ModelSerializer):
-    sender_detail = UserSerializer(source='sender', read_only=True)
+    sender_detail = PublicUserSerializer(source='sender', read_only=True)
 
     class Meta:
         model = DirectMessage

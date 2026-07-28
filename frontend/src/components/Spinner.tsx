@@ -3,7 +3,7 @@ import clsx from 'clsx';
 export function Spinner({ className }: { className?: string }) {
   return (
     <svg
-      className={clsx('animate-spin text-brand-600', className ?? 'h-5 w-5')}
+      className={clsx('animate-spin text-amber', className ?? 'h-5 w-5')}
       xmlns="http://www.w3.org/2000/svg"
       fill="none"
       viewBox="0 0 24 24"
@@ -16,7 +16,7 @@ export function Spinner({ className }: { className?: string }) {
 
 export function FullPageSpinner() {
   return (
-    <div className="flex h-screen items-center justify-center">
+    <div className="flex h-screen items-center justify-center bg-board-900">
       <Spinner className="h-8 w-8" />
     </div>
   );

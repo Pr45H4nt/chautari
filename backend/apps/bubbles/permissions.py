@@ -7,11 +7,90 @@ custom-user role) is treated as Root globally.
 
 from __future__ import annotations
 
+import operator
+from functools import reduce
+
+from django.db.models import Q
 from rest_framework import permissions
 
 from apps.accounts.models import Role
 
 from .models import Bubble, BubbleMembership, PERMISSION_RANK, PermissionLevel
+
+
+def visible_bubble_ids(user) -> set[int] | None:
+    """Bubble ids whose *content* `user` may read. `None` means unrestricted.
+
+    Visibility runs in both directions from every bubble the user belongs to,
+    and the two directions exist for different reasons:
+
+    * **Descendants**: permissions inherit downward, so a Member of Section A
+      is already a Member of every subject beneath it.
+    * **Ancestors**: a notice posted on the campus or the programme is a
+      broadcast *addressed to* everyone underneath it. Without this, a
+      campus-wide notice would reach nobody, which defeats the hierarchy.
+
+    Siblings are excluded, which is the point: Section A cannot read Section B.
+
+    Two queries regardless of how many bubbles the user belongs to.
+    """
+    if not user.is_authenticated:
+        return set()
+    # Staff administer the whole campus: same escape hatch as user_level_on().
+    if user.is_superuser or getattr(user, 'role', None) == Role.STAFF:
+        return None
+
+    mine = list(
+        Bubble.objects.filter(memberships__user=user)
+        .values_list('id', 'tree_id', 'lft', 'rght')
+    )
+    if not mine:
+        return set()
+
+    ids = {row[0] for row in mine}
+    # MPTT stores a nested-set interval per node, so ancestors and descendants
+    # are plain range comparisons: no recursion, one extra query for all of them.
+    clauses = []
+    for _id, tree_id, lft, rght in mine:
+        clauses.append(Q(tree_id=tree_id, lft__lt=lft, rght__gt=rght))  # ancestors
+        clauses.append(Q(tree_id=tree_id, lft__gt=lft, rght__lt=rght))  # descendants
+    ids |= set(
+        Bubble.objects.filter(reduce(operator.or_, clauses)).values_list('id', flat=True)
+    )
+    return ids
+
+
+def moderated_bubble_ids(user) -> set[int] | None:
+    """Bubble ids where `user` is Mod or above. `None` means unrestricted.
+
+    The mirror image of visible_bubble_ids: authority runs *downward only*.
+    Being a moderator of Section A says nothing about the programme above it,
+    so ancestors are deliberately absent here even though they are present
+    there. Two queries, same nested-set trick.
+    """
+    if not user.is_authenticated:
+        return set()
+    if user.is_superuser or getattr(user, 'role', None) == Role.STAFF:
+        return None
+
+    mine = list(
+        Bubble.objects.filter(
+            memberships__user=user,
+            memberships__level__in=(PermissionLevel.MOD, PermissionLevel.OWNER, PermissionLevel.ROOT),
+        ).values_list('id', 'tree_id', 'lft', 'rght')
+    )
+    if not mine:
+        return set()
+
+    ids = {row[0] for row in mine}
+    clauses = [
+        Q(tree_id=tree_id, lft__gt=lft, rght__lt=rght)  # descendants only
+        for _id, tree_id, lft, rght in mine
+    ]
+    ids |= set(
+        Bubble.objects.filter(reduce(operator.or_, clauses)).values_list('id', flat=True)
+    )
+    return ids
 
 
 def _highest_inherited_rank(user, bubble: Bubble) -> int:
